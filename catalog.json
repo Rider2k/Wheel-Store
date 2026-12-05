@@ -1,4 +1,28 @@
 [
- {"id":"demo1","name":"Демонстрационная модель A","diameter":17,"pcd":"5x114.3","width":"7.5J","et":"45","price":28000,"image":"","demo":true},
- {"id":"demo2","name":"Демонстрационная модель B","diameter":18,"pcd":"5x112","width":"8J","et":"40","price":36000,"image":"","demo":true}
+  {
+    "id": "demo1",
+    "name": "Демонстрационная модель A",
+    "diameter": 17,
+    "pcd": "5x114.3",
+    "width": "7.5J",
+    "et": "45",
+    "price": 28000,
+    "image": "",
+    "demo": true,
+    "cars": "Toyota, Kia, Hyundai",
+    "stock_sets": null
+  },
+  {
+    "id": "demo2",
+    "name": "Демонстрационная модель B",
+    "diameter": 18,
+    "pcd": "5x112",
+    "width": "8J",
+    "et": "40",
+    "price": 36000,
+    "image": "",
+    "demo": true,
+    "cars": "BMW, Mercedes",
+    "stock_sets": null
+  }
 ]
