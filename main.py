@@ -1,7 +1,8 @@
 import os, json, threading, time, hashlib, hmac
 from urllib.parse import parse_qsl
 import requests
-from flask import Flask, jsonify, request, Response
+from flask import Flask, jsonify, request, Response, send_from_directory, abort
+import re
 from waitress import serve
 import store
 
@@ -22,6 +23,13 @@ def home(): return app.send_static_file('index.html')
 
 @app.get('/catalog')
 def catalog(): return jsonify(store.public_items())
+
+@app.get('/photos/<name>')
+def photo(name):
+    if not re.fullmatch(store.PHOTO_PATTERN,name): abort(404)
+    response=send_from_directory(store.PHOTOS.resolve(),name,mimetype='image/jpeg')
+    response.headers['X-Content-Type-Options']='nosniff'
+    return response
 
 def api(method,**data):
     r=requests.post(f'https://api.telegram.org/bot{TOKEN}/{method}',json=data,timeout=40)
@@ -124,15 +132,20 @@ def admin_import():
     f=request.files.get('file')
     if f is None: return jsonify(error='Выберите файл'),400
     try:
-        rows=store.parse_pricefile(f.read(),f.filename or '')
+        raw=f.read()
+        bundle=(f.filename or '').lower().endswith('.zip')
+        if bundle: rows,images=store.parse_bundle(raw)
+        else: rows=store.parse_pricefile(raw,f.filename or '')
         normalized=store.validate_rows(rows,request.form.get('markup','0'))
         applied=request.form.get('apply')=='1'
-        if applied: store.upsert(normalized)
+        if applied:
+            if bundle: store.apply_bundle(normalized,images)
+            else: store.upsert(normalized)
         return jsonify(ok=True,count=len(normalized),applied=applied,preview=normalized[:10])
     except ValueError as e: return jsonify(error=str(e)),400
     except Exception as e:
         print('Ошибка чтения прайса:',type(e).__name__,flush=True)
-        return jsonify(error='Не удалось прочитать файл. Проверьте формат CSV/XLSX.'),400
+        return jsonify(error='Не удалось прочитать файл. Проверьте формат CSV/XLSX/ZIP.'),400
 
 @app.get('/template.csv')
 def template():

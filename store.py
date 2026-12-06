@@ -1,4 +1,4 @@
-import csv, io, json, os, re, threading, math
+import csv, io, json, os, re, threading, math, hashlib
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import urlparse
@@ -8,6 +8,8 @@ from zipfile import ZipFile
 ROOT = Path(__file__).parent
 DATA = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
 FILE = DATA / "wheel_catalog.json"
+PHOTOS = DATA / "photos"
+PHOTO_PATTERN = r"[a-f0-9]{64}\.jpg"
 LOCK = threading.RLock()
 FIELDS = ["id","name","diameter","pcd","width","et","dia","cost_set","image","cars","stock_sets","supplier"]
 
@@ -45,7 +47,7 @@ def normalize(row, markup):
     diameter = decimal(row.get("diameter"),12,30,"диаметр")
     if diameter != int(diameter): raise ValueError("Диаметр должен быть целым")
     pcd = clean(row.get("pcd"),24).lower().replace(" ","").replace("×","x").replace("*","x").replace(",",".").replace("х","x")
-    if not re.fullmatch(r"[3-8]x[0-9]{2,3}(\.[0-9]+)?",pcd):
+    if not re.fullmatch(r"[3-8]x[0-9]{2,3}(\.[0-9]+)?",pcd) and pcd != "8x100/114.3":
         raise ValueError("Крепёж в формате 5x114.3")
     width = clean(row.get("width"),16)
     et = clean(row.get("et"),16)
@@ -54,7 +56,7 @@ def normalize(row, markup):
     rate = decimal(markup,0,500,"наценка")
     price = int((cost*(1+rate/100)).quantize(Decimal("1"),rounding=ROUND_HALF_UP))
     image = clean(row.get("image"),1500)
-    if image:
+    if image and not re.fullmatch(r"/photos/"+PHOTO_PATTERN,image):
         p = urlparse(image)
         if p.scheme != "https" or not p.hostname or p.username or p.password:
             raise ValueError("Фото: нужна публичная HTTPS-ссылка")
@@ -123,3 +125,43 @@ def upsert(rows):
 def remove(key):
     with LOCK:
         save([x for x in items() if x["id"]!=key])
+
+def parse_bundle(raw):
+    if not raw or len(raw)>2_000_000: raise ValueError("Файл до 2 МБ")
+    with ZipFile(io.BytesIO(raw)) as z:
+        entries=z.infolist()
+        if len(entries)>1001 or sum(i.file_size for i in entries)>15_000_000:
+            raise ValueError("Слишком большой архив")
+        names=[i.filename for i in entries]
+        if len(set(names))!=len(names) or "catalog.csv" not in names:
+            raise ValueError("Некорректный архив каталога")
+        if any(n!="catalog.csv" and not re.fullmatch(r"photos/"+PHOTO_PATTERN,n) for n in names):
+            raise ValueError("Архив содержит неподдерживаемые файлы")
+        rows=parse_pricefile(z.read("catalog.csv"),"catalog.csv")
+        images={}
+        for _, row in rows:
+            image=clean(row.get("image"),1500)
+            if not image: continue
+            if not re.fullmatch(r"/photos/"+PHOTO_PATTERN,image):
+                raise ValueError("В архиве ожидаются локальные JPEG-фото")
+            name=image.rsplit("/",1)[1]
+            if name in images: continue
+            if "photos/"+name not in names: raise ValueError("В архиве отсутствует фото")
+            data=z.read("photos/"+name)
+            if len(data)>500_000 or not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+                raise ValueError("Некорректное JPEG-фото")
+            if hashlib.sha256(data).hexdigest()+".jpg"!=name: raise ValueError("Нарушена целостность фото")
+            images[name]=data
+        return rows,images
+
+def apply_bundle(rows,images):
+    with LOCK:
+        PHOTOS.mkdir(parents=True,exist_ok=True)
+        for name,data in images.items():
+            dest=PHOTOS/name
+            tmp=dest.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp,dest)
+        old={x["id"]:x for x in items() if not x.get("demo")}
+        old.update({x["id"]:x for x in rows})
+        save(list(old.values()))
